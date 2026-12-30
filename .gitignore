@@ -1,0 +1,25 @@
+*.dll
+*.exe
+*.exp
+*.ilk
+*.lib
+*.obj
+*.pdb
+*.suo
+*.user
+/.vs/
+/build/
+/out/
+
+# Local working files
+/.ai/
+/CLAUDE.md
+
+# MT-32 ROM images are user-provided and must never be committed.
+roms/
+*.ROM
+*.rom
+
+# SoundFonts need a verified licence before they can be committed.
+*.sf2
+*.sf3

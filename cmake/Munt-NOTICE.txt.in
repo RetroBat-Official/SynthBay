@@ -1,0 +1,12 @@
+@PRODUCT_NAME@ uses Munt (libmt32emu) @MUNT_VERSION@ through the separate library @MUNT_DLL_NAME@.
+
+Copyright (C) 2003, 2004, 2005, 2006, 2008, 2009 Dean Beeler, Jerome Fisher
+Copyright (C) 2011-2026 Dean Beeler, Jerome Fisher, Sergey V. Mikayev
+
+Munt is free software under the GNU Lesser General Public License, version 2.1 or later.
+The licence is in COPYING.LESSER.txt, and the authors are listed in AUTHORS.txt.
+
+The library is built without changes from this source:
+@MUNT_URL@
+
+You can replace @MUNT_DLL_NAME@ with your own compatible build.
