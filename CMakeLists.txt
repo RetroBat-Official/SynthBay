@@ -65,6 +65,8 @@ set(BUILD_TESTING OFF)
 add_subdirectory("${MUNT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/munt" EXCLUDE_FROM_ALL)
 set_target_properties(mt32emu PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 configure_file(cmake/Munt-NOTICE.txt.in "${GENERATED_DIR}/munt/NOTICE.txt" @ONLY)
+configure_file(cmake/WindowsMidiServices-NOTICE.txt.in "${GENERATED_DIR}/windows-midi-services/NOTICE.txt" @ONLY)
+configure_file(cmake/WindowsMidiServices-LICENSE.txt "${GENERATED_DIR}/windows-midi-services/LICENSE.txt" COPYONLY)
 
 # FluidSynth is under the LGPL too. It only computes the sound: every driver, file format and
 # optional library is off, so that its DLL needs nothing else. It is a separate CMake project,
@@ -166,7 +168,7 @@ add_custom_command(TARGET midi_bridge POST_BUILD
         "$<TARGET_FILE_DIR:midi_bridge>"
     COMMAND "${CMAKE_COMMAND}" -E make_directory
         "$<TARGET_FILE_DIR:midi_bridge>/licenses/munt" "$<TARGET_FILE_DIR:midi_bridge>/licenses/fluidsynth"
-        "$<TARGET_FILE_DIR:midi_bridge>/licenses/gcem"
+        "$<TARGET_FILE_DIR:midi_bridge>/licenses/gcem" "$<TARGET_FILE_DIR:midi_bridge>/licenses/windows-midi-services"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${GENERATED_DIR}/munt/NOTICE.txt" "${MUNT_SOURCE_DIR}/COPYING.LESSER.txt" "${MUNT_SOURCE_DIR}/AUTHORS.txt"
         "$<TARGET_FILE_DIR:midi_bridge>/licenses/munt"
@@ -175,6 +177,9 @@ add_custom_command(TARGET midi_bridge POST_BUILD
         "$<TARGET_FILE_DIR:midi_bridge>/licenses/fluidsynth"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${GCEM_SOURCE_DIR}/LICENSE" "${GCEM_SOURCE_DIR}/NOTICE.txt" "$<TARGET_FILE_DIR:midi_bridge>/licenses/gcem"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${GENERATED_DIR}/windows-midi-services/NOTICE.txt" "${GENERATED_DIR}/windows-midi-services/LICENSE.txt"
+        "$<TARGET_FILE_DIR:midi_bridge>/licenses/windows-midi-services"
     COMMENT "Deploying the Windows MIDI Services runtime, the example settings and the licences"
     VERBATIM
 )

@@ -143,7 +143,13 @@ The name of the product, which is also the name of the port, is defined once, in
 
 ## License
 
-MIT, see `LICENSE`. The Windows MIDI Services package has its own terms.
+MIT, see `LICENSE`.
+
+The port uses `Windows.Devices.Midi2.dll` and its `.pri` file, from the preview package of
+[Windows MIDI Services](https://github.com/microsoft/MIDI) by Microsoft, also under the MIT
+License. Its licence is in `licenses/windows-midi-services`. If you distribute these files,
+read the go-live agreement in the notes of
+[Preview 11](https://github.com/microsoft/MIDI/releases/tag/inbox-preview-11).
 
 The MT-32 emulation is [Munt](https://github.com/munt/munt), under the LGPL 2.1 or
 later. It is a separate library, `mt32emu-2.dll`, built from its unchanged source.

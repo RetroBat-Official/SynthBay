@@ -1,0 +1,7 @@
+@PRODUCT_NAME@ uses the API of Windows MIDI Services, version @MIDI2_VERSION@, through the files
+Windows.Devices.Midi2.dll and Windows.Devices.Midi2.pri. This is a preview version.
+
+Copyright (c) Microsoft Corporation. Under the MIT License, see LICENSE.txt.
+
+The files come unchanged from this package:
+@MIDI2_URL@
