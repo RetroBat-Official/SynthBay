@@ -1,8 +1,8 @@
 // WARNING: opens the default audio output. ctest does not run it.
 //
-//   midi_tests --sound <ROM folder> <seconds> <volume from 0 to 1> [port]
+//   midi_tests --sound <ROM folder or .sf2 file> <seconds> <volume from 0 to 1> [port]
 //
-// Volume 0 plays silence, but exercises everything else. With "port", also creates the MT-32
+// Volume 0 plays silence, but exercises everything else. With "port", also creates the
 // port and plays on it like an old app; otherwise the messages go directly to the player.
 // Writes sound-test.log in the current folder.
 
@@ -11,7 +11,7 @@
 #include "core/Log.h"
 #include "midi/LoopbackPorts.h"
 #include "midi/PortSession.h"
-#include "synth/Mt32Synth.h"
+#include "synth/DataSearch.h"
 
 #include <Windows.h>
 #include <mmsystem.h>
@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <thread>
@@ -100,7 +101,7 @@ namespace
     }
 }
 
-int RunSoundTests(const wchar_t* folder, int seconds, float volume, bool withPort)
+int RunSoundTests(const wchar_t* data, int seconds, float volume, bool withPort)
 {
     if (seconds <= 0 || !(volume >= 0 && volume <= 1))
     {
@@ -114,9 +115,12 @@ int RunSoundTests(const wchar_t* folder, int seconds, float volume, bool withPor
     const auto player = std::make_shared<midisynth::audio::Player>();
     const auto open = [&](midisynth::TimedCall&) -> midisynth::Result
     {
-        std::unique_ptr<midisynth::synth::Mt32Synth> synth;
-        if (midisynth::Result result = midisynth::synth::Mt32Synth::Load(folder, synth); !result.Ok())
-            return result;
+        std::unique_ptr<midisynth::synth::Synth> synth;
+        midisynth::Result found = std::filesystem::is_directory(data)
+            ? midisynth::synth::FindMt32({}, { data }, synth)
+            : midisynth::synth::FindSoundFont({}, { data }, midisynth::audio::SampleRate, synth);
+        if (!found.Ok())
+            return found;
         return player->Open(std::make_unique<Quiet>(std::move(synth), volume, peak));
     };
 

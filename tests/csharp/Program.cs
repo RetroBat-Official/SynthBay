@@ -1,6 +1,6 @@
 // Calls the DLL like a C# host program would: .NET Framework 4.0, x64, STA main thread.
 // WARNING: creates the port, then removes it.
-// Usage: CSharpTest.exe <DLL path> <ROM folder> <log path>
+// Usage: CSharpTest.exe <DLL path> <mt32 or gm> <ROM folder, or .sf2 file or folder> <log path>
 
 using System;
 using System.ComponentModel;
@@ -21,7 +21,8 @@ static class Program
     delegate int SetLogFn(string path, int level);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
-    delegate int StartFn(int mode, string dataPath, string portName);
+    delegate int StartFn(int mode, [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.LPWStr)] string[] dataPaths,
+        int dataPathCount, string portName);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
     delegate int GetPortInfoFn(StringBuilder name, int nameChars, out int number);
@@ -45,7 +46,7 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
-        const int Mt32 = 0, Ok = 0;
+        const int Mt32 = 0, GeneralMidi = 1, Ok = 0;
 
         module = LoadLibrary(args[0]);
         if (module == IntPtr.Zero)
@@ -54,10 +55,11 @@ static class Program
         Console.WriteLine("64-bit: {0}, apartment: {1}, runtime: {2}",
             Environment.Is64BitProcess, Thread.CurrentThread.GetApartmentState(), Environment.Version);
 
-        Console.WriteLine("SetLog: {0}", Get<SetLogFn>("Synth_SetLog")(args[2], 3));
+        Console.WriteLine("SetLog: {0}", Get<SetLogFn>("Synth_SetLog")(args[3], 3));
 
-        int code = Get<StartFn>("Synth_Start")(Mt32, args[1], null);
-        StringBuilder text = new StringBuilder(1024);
+        string[] dataPaths = { args[2] };
+        int code = Get<StartFn>("Synth_Start")(args[1] == "gm" ? GeneralMidi : Mt32, dataPaths, dataPaths.Length, null);
+        StringBuilder text = new StringBuilder(4096);
         Get<GetLastErrorFn>("Synth_GetLastError")(text, text.Capacity);
         Console.WriteLine("Start: {0} {1}", code, text);
         if (code != Ok)

@@ -4,19 +4,20 @@ General guidance for the AI agents of anyone who contributes to this project. `R
 
 ## The project
 
-SynthBay is a native Windows program that creates a MIDI port and plays what it receives with a software synthesizer: the MT-32 today, General MIDI later. It is a DLL with a C interface, which a host program can load, and an executable over that DLL. RetroBat's EmulatorLauncher, in C#, is an example of a host program. The port is created through Windows MIDI Services. There is one port, and the mode given at the start chooses the synthesizer, so only one mode runs at a time.
+SynthBay is a native Windows program that creates a MIDI port and plays what it receives with a software synthesizer: the MT-32, or General MIDI with a SoundFont. It is a DLL with a C interface, which a host program can load, and an executable over that DLL. RetroBat's EmulatorLauncher, in C#, is an example of a host program. The port is created through Windows MIDI Services. There is one port, and the mode given at the start chooses the synthesizer, so only one mode runs at a time.
 
 | Path | Content |
 |---|---|
 | `include/Api.h` | Public C interface, and the only reference for it |
 | `src/api/` | Exported functions |
-| `src/core/` | Checks, log, instance lock, time limits, fixed ids |
+| `src/core/` | Checks, log, settings file, instance lock, time limits, fixed ids |
 | `src/midi/` | MIDI ports |
-| `src/synth/` | Synthesizers, with Munt for the MT-32 |
+| `src/synth/` | Synthesizers, with Munt for the MT-32 and FluidSynth for General MIDI, and the search of their ROMs and SoundFonts |
 | `src/audio/` | Audio output, and the player that joins MIDI, synthesizer and output |
 | `src/cli/` | Executable, a thin layer over the DLL |
 | `tests/` | Tests without MIDI ports, and a C# program that creates one |
 | `cmake/` | Product name and version, pinned packages and generated files |
+| `resources/` | Icon of the executable, and its SVG sources |
 | `docs/` | Reserved for user documentation |
 
 ## Discuss before you change
@@ -37,9 +38,9 @@ Keep changes focused. Report unrelated problems instead of fixing them in the sa
 - State who owns every pointer that crosses the interface, its encoding and its calling convention.
 - Calls to Windows MIDI Services and WinMM can block. Make them through `TimedCalls`, on a thread of the DLL. The host's main thread can be STA.
 - A failure must never stop the game: return a code, leave no port behind and write the reason to the log.
-- Never wait, allocate memory or write to the log on an audio thread or in a MIDI callback.
-- Missing data for one mode, such as the MT-32 ROMs, must not prevent the other from starting.
-- Munt is under the LGPL. Keep it in its own DLL, unchanged, and use only its C interface.
+- Never wait, allocate memory or write to the log on an audio thread or in a MIDI callback. The only exception is inside FluidSynth, which allocates a little at a GM or GS reset. Tests check this.
+- Missing data or a missing DLL for one mode must not prevent the other from starting.
+- Munt and FluidSynth are under the LGPL. Keep each in its own DLL, unchanged, and use only its C interface.
 - Windows MIDI Services changes quickly. Check Microsoft's current documentation and the version pinned in `cmake/Dependencies.cmake`.
 
 ## MIDI ports

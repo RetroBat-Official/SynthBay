@@ -2,6 +2,7 @@
 
 #include "core/Log.h"
 
+#include <algorithm>
 #include <chrono>
 #include <format>
 #include <utility>
@@ -23,12 +24,21 @@ namespace
 
 namespace midisynth::audio
 {
-    Result Player::Open(std::unique_ptr<synth::Synth> synth)
+    void ApplyVolume(float* samples, size_t count, float volume) noexcept
+    {
+        if (volume == 1.0f)
+            return;
+        for (size_t i = 0; i < count; ++i)
+            samples[i] = std::clamp(samples[i] * volume, -1.0f, 1.0f);
+    }
+
+    Result Player::Open(std::unique_ptr<synth::Synth> synth, const OutputOptions& options, float volume)
     {
         if (Result result = synth->Open(SampleRate); !result.Ok())
             return result;
         m_synth = std::move(synth);
-        Result result = m_output.Start(shared_from_this());
+        m_volume = volume;
+        Result result = m_output.Start(shared_from_this(), options);
         m_open = result.Ok();
         return result;
     }
@@ -65,6 +75,7 @@ namespace midisynth::audio
                 m_waitMax.store(wait, std::memory_order_relaxed);
         }
         m_synth->Render(samples, frames);
+        ApplyVolume(samples, size_t{ frames } * 2, m_volume);
     }
 
     void Player::Close()

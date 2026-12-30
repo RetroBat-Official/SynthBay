@@ -1,0 +1,21 @@
+; Example settings of @PRODUCT_NAME@. To use them, copy this file as @PRODUCT_NAME@.ini, in the same folder.
+; Every line is optional. Relative paths start from this folder. Save the file in UTF-8.
+
+[GeneralMidi]
+; A .sf2 file with its path, or only its name, searched in the usual folders.
+SoundFont=
+
+[MT32]
+; Folder of the MT-32 ROMs.
+RomFolder=
+
+[Audio]
+; From 0 to 200. 50 is only a little quieter, about 30 sounds half as loud.
+; Above 100, loud music can distort.
+Volume=100
+; Name of a Windows audio output, or its beginning. Empty: the default output.
+; "@PRODUCT_NAME@.exe list-audio" shows the names.
+Output=
+; Size of the audio buffer in ms, from 10 to 500. Windows can give more.
+; 0: the smallest size that Windows considers safe.
+Latency=0

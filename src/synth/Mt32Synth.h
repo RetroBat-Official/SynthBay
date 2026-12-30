@@ -16,9 +16,9 @@ namespace midisynth::synth
     class Mt32Synth final : public Synth
     {
     public:
-        // Looks for ROMs by content in the folder, not in its subfolders.
-        // SYNTH_ROMS_MISSING: no file has the size of a ROM.
-        // SYNTH_ROMS_INVALID: there are candidates, but no complete set.
+        // Looks for ROMs in the folder, not in its subfolders. Only their SHA-1 counts.
+        // SYNTH_ROMS_MISSING: no known ROM.
+        // SYNTH_ROMS_INVALID: known ROMs, but no complete set.
         static Result Load(const wchar_t* folder, std::unique_ptr<Mt32Synth>& synth);
 
         // Same choice among files already in memory.

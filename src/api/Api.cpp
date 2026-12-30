@@ -5,14 +5,17 @@
 #include "core/Checks.h"
 #include "core/Identity.h"
 #include "core/Log.h"
+#include "core/ModuleFiles.h"
 #include "core/Result.h"
+#include "core/Settings.h"
 #include "midi/LoopbackPorts.h"
 #include "midi/PortSession.h"
 #include "midi/WinmmPorts.h"
-#include "synth/Mt32Synth.h"
+#include "synth/DataSearch.h"
 
 #include <chrono>
 #include <exception>
+#include <filesystem>
 #include <format>
 #include <iterator>
 #include <memory>
@@ -20,6 +23,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace
 {
@@ -46,8 +51,9 @@ namespace
     // Windows unloads the DLL could block the end of the process.
     State& g_state = *new State;
 
-    std::mutex g_outputMutex; // protects g_outputCalls
+    std::mutex g_outputMutex; // protects the two below
     TimedCalls g_outputCalls;
+    TimedCalls g_audioCalls;
 
     int CopyText(std::wstring_view text, wchar_t* buffer, int bufferChars)
     {
@@ -99,22 +105,31 @@ namespace
 
     Result CheckMode(int mode)
     {
-        if (mode == SYNTH_MODE_MT32)
+        if (mode == SYNTH_MODE_MT32 || mode == SYNTH_MODE_GM)
             return {};
-        return Fail(SYNTH_BAD_ARGUMENT, mode == SYNTH_MODE_GM
-            ? std::wstring(L"The General MIDI mode is not available yet.")
-            : std::format(L"Unknown mode {}.", mode));
+        return Fail(SYNTH_BAD_ARGUMENT, std::format(L"Unknown mode {}.", mode));
+    }
+
+    // Copies the paths of the caller.
+    Result ReadPlaces(const wchar_t* const* paths, int count, std::vector<std::wstring>& places)
+    {
+        if (count < 0 || (count > 0 && paths == nullptr))
+            return Fail(SYNTH_BAD_ARGUMENT, L"The list of data paths is not valid.");
+        for (int i = 0; i < count; ++i)
+        {
+            if (paths[i] == nullptr || *paths[i] == L'\0')
+                return Fail(SYNTH_BAD_ARGUMENT, L"A data path is empty.");
+            places.emplace_back(paths[i]);
+        }
+        return {};
     }
 
     // The checks that need no other thread. The others are in PortSession.
-    Result CheckHost(const wchar_t* romFolder)
+    Result CheckHost(int mode)
     {
-        if (romFolder == nullptr || *romFolder == L'\0')
-            return Fail(SYNTH_BAD_ARGUMENT, L"No MT-32 ROM folder was given.");
-
         const uint32_t build = GetWindowsBuild();
-        log::Write(SYNTH_LOG_INFO, Component, SYNTH_OK,
-            std::format(L"" PRODUCT_NAME L" {}, Windows build {}, mode mt32", L"" PRODUCT_VERSION, build));
+        log::Write(SYNTH_LOG_INFO, Component, SYNTH_OK, std::format(L"" PRODUCT_NAME L" {}, Windows build {}, mode {}",
+            L"" PRODUCT_VERSION, build, mode == SYNTH_MODE_GM ? L"gm" : L"mt32"));
 
         if (Result result = CheckWindows(build); !result.Ok())
             return result;
@@ -122,20 +137,57 @@ namespace
         return {};
     }
 
-    // Without a player, checks the ROMs and the audio output, and plays nothing.
-    midi::PortSession::DataCheck PrepareMt32(const wchar_t* romFolder, std::shared_ptr<audio::Player> player)
+    // Without a player, checks the ROMs or the SoundFont and the audio output, and plays nothing.
+    midi::PortSession::DataCheck Prepare(int mode, std::vector<std::wstring> hostPlaces, std::shared_ptr<audio::Player> player)
     {
-        return [folder = std::wstring(romFolder), player = std::move(player)](TimedCall& call) -> Result
+        return [mode, hostPlaces = std::move(hostPlaces), player = std::move(player)](TimedCall& call) -> Result
         {
             // The files can be on a drive that does not answer.
-            call.SetTimeoutResult(Fail(SYNTH_ROMS_MISSING, L"The MT-32 ROMs could not be read in time."));
-            std::unique_ptr<synth::Mt32Synth> synth;
-            if (Result result = synth::Mt32Synth::Load(folder.c_str(), synth); !result.Ok())
+            call.SetTimeoutResult(mode == SYNTH_MODE_GM
+                ? Fail(SYNTH_SOUNDFONT_MISSING, L"The SoundFont could not be read in time.")
+                : Fail(SYNTH_ROMS_MISSING, L"The MT-32 ROMs could not be read in time."));
+
+            const std::filesystem::path folder = ModuleFolder();
+            const Settings settings = ReadSettings(folder);
+            std::vector<std::wstring> places;
+            if (!folder.empty())
+                places.push_back(folder.native());
+            places.insert(places.end(), hostPlaces.begin(), hostPlaces.end());
+
+            std::unique_ptr<synth::Synth> synth;
+            Result result = mode == SYNTH_MODE_GM
+                ? synth::FindSoundFont(settings, places, audio::SampleRate, synth)
+                : synth::FindMt32(settings, places, synth);
+            if (!result.Ok())
                 return result;
 
             call.SetTimeoutResult(Fail(SYNTH_AUDIO_FAILED, L"The audio output did not open in time."));
-            return player ? player->Open(std::move(synth)) : audio::AudioOutput::Probe();
+            const audio::OutputOptions output{ settings.output, settings.latency };
+            return player ? player->Open(std::move(synth), output, settings.volume) : audio::AudioOutput::Probe(output);
         };
+    }
+
+    // Common frame of the two functions that give a name from a list of Windows.
+    // read gets the number and gives no name after the end of the list.
+    int GetListedName(TimedCalls& calls, int number, wchar_t* name, int nameChars,
+        Result (*read)(int number, std::optional<std::wstring>& name), std::optional<int> failureCode = {}) noexcept
+    {
+        try
+        {
+            if (CopyText(L"", name, nameChars) != SYNTH_OK)
+                return SYNTH_BAD_ARGUMENT;
+
+            const auto found = std::make_shared<std::optional<std::wstring>>();
+            const std::lock_guard lock(g_outputMutex);
+            const Result result = calls.Run(TimeLimit, [number, found, read](TimedCall&) { return read(number, *found); });
+            if (!result.Ok())
+                return failureCode.value_or(result.code);
+            return *found ? CopyText(**found, name, nameChars) : SYNTH_BAD_ARGUMENT;
+        }
+        catch (...)
+        {
+            return SYNTH_INTERNAL;
+        }
     }
 }
 
@@ -154,31 +206,37 @@ int __cdecl Synth_Log(int level, const wchar_t* message)
     return SYNTH_OK;
 }
 
-int __cdecl Synth_Check(int mode, const wchar_t* dataPath)
+int __cdecl Synth_Check(int mode, const wchar_t* const* dataPaths, int dataPathCount)
 {
     return Run(L"Check", [&](midi::PortSession& session) -> Result
     {
+        std::vector<std::wstring> places;
         if (Result result = CheckMode(mode); !result.Ok())
             return result;
-        if (Result result = CheckHost(dataPath); !result.Ok())
+        if (Result result = ReadPlaces(dataPaths, dataPathCount, places); !result.Ok())
             return result;
-        return session.Check(PrepareMt32(dataPath, nullptr));
+        if (Result result = CheckHost(mode); !result.Ok())
+            return result;
+        return session.Check(Prepare(mode, std::move(places), nullptr));
     });
 }
 
-int __cdecl Synth_Start(int mode, const wchar_t* dataPath, const wchar_t* portName)
+int __cdecl Synth_Start(int mode, const wchar_t* const* dataPaths, int dataPathCount, const wchar_t* portName)
 {
     return Run(L"Start", [&](midi::PortSession& session) -> Result
     {
+        std::vector<std::wstring> places;
         if (Result result = CheckMode(mode); !result.Ok())
+            return result;
+        if (Result result = ReadPlaces(dataPaths, dataPathCount, places); !result.Ok())
             return result;
         const std::wstring name = portName == nullptr ? DefaultPortName : portName;
         if (Result result = CheckPortName(name.c_str()); !result.Ok())
             return result;
-        if (Result result = CheckHost(dataPath); !result.Ok())
+        if (Result result = CheckHost(mode); !result.Ok())
             return result;
         const auto player = std::make_shared<audio::Player>();
-        if (Result result = session.Start(name, PrepareMt32(dataPath, player), player); !result.Ok())
+        if (Result result = session.Start(name, Prepare(mode, std::move(places), player), player); !result.Ok())
             return result;
 
         log::Write(SYNTH_LOG_INFO, Component, SYNTH_OK, std::format(L"Started, port name: {}", name));
@@ -236,26 +294,17 @@ int __cdecl Synth_GetVersion(wchar_t* buffer, int bufferChars)
 
 int __cdecl Synth_GetOutputPort(int number, wchar_t* name, int nameChars)
 {
-    try
+    return GetListedName(g_outputCalls, number, name, nameChars, [](int index, std::optional<std::wstring>& found) -> Result
     {
-        if (CopyText(L"", name, nameChars) != SYNTH_OK)
-            return SYNTH_BAD_ARGUMENT;
+        found = midi::GetOutputName(index);
+        return {};
+    });
+}
 
-        const auto found = std::make_shared<std::optional<std::wstring>>();
-        const std::lock_guard lock(g_outputMutex);
-        const Result result = g_outputCalls.Run(TimeLimit, [number, found](TimedCall&) -> Result
-        {
-            *found = midi::GetOutputName(number);
-            return {};
-        });
-        if (!result.Ok())
-            return result.code;
-        return *found ? CopyText(**found, name, nameChars) : SYNTH_BAD_ARGUMENT;
-    }
-    catch (...)
-    {
-        return SYNTH_INTERNAL;
-    }
+int __cdecl Synth_GetAudioOutput(int number, wchar_t* name, int nameChars)
+{
+    // Every failure here, even a time-out, is about the sound.
+    return GetListedName(g_audioCalls, number, name, nameChars, audio::AudioOutput::GetName, SYNTH_AUDIO_FAILED);
 }
 
 int __cdecl Synth_Cleanup(void)

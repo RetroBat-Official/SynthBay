@@ -4,6 +4,8 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <string>
 
 namespace midisynth::audio
 {
@@ -28,19 +30,29 @@ namespace midisynth::audio
         double longestDelay = 0;
     };
 
-    // Plays a source on the default output of Windows, and follows its changes. Without any
-    // output, the source still advances in real time, so that the music stays in time.
+    struct OutputOptions
+    {
+        std::wstring name;    // name of an output, or its beginning; empty for the default one
+        uint32_t latency = 0; // size of the buffer in ms, 0 for the smallest; Windows can give more
+    };
+
+    // Plays a source on the chosen output of Windows. If it is absent, plays on the default output
+    // and follows its changes. Without any output, the source still advances in real time, so that
+    // the music stays in time.
     class AudioOutput
     {
     public:
-        // Opens the default output without playing.
-        static Result Probe();
+        // Opens the output without playing.
+        static Result Probe(const OutputOptions& options);
+
+        // Name of an active output, from number 0. No name after the last one. May block.
+        static Result GetName(int number, std::optional<std::wstring>& name);
 
         AudioOutput();
         ~AudioOutput();
 
         // Returns when the output plays, or SYNTH_AUDIO_FAILED. May block.
-        Result Start(std::shared_ptr<AudioSource> source);
+        Result Start(std::shared_ptr<AudioSource> source, const OutputOptions& options);
 
         // After it returns, the source is no longer called, unless Windows blocks the audio
         // thread. That thread then keeps the source alive. Can be called again.

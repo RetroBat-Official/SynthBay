@@ -34,6 +34,8 @@ endfunction()
 restore_package("${MIDI2_URL}" "${MIDI2_SHA256}" "${MIDI2_PACKAGE_DIR}")
 restore_package("${CPPWINRT_URL}" "${CPPWINRT_SHA256}" "${CPPWINRT_PACKAGE_DIR}")
 restore_package("${MUNT_URL}" "${MUNT_SHA256}" "${MUNT_PACKAGE_DIR}")
+restore_package("${FLUID_URL}" "${FLUID_SHA256}" "${FLUID_PACKAGE_DIR}")
+restore_package("${GCEM_URL}" "${GCEM_SHA256}" "${GCEM_PACKAGE_DIR}")
 
 if(EXISTS "${WINRT_GENERATED_DIR}")
     message(STATUS "Already present: ${WINRT_GENERATED_DIR}")

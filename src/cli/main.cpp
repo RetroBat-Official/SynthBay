@@ -14,6 +14,7 @@
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace
 {
@@ -21,8 +22,8 @@ namespace
     {
         std::wstring command;
         int mode = SYNTH_MODE_MT32;
-        std::wstring romDir;
-        std::wstring soundFont;
+        std::vector<std::wstring> romDirs;
+        std::vector<std::wstring> soundFonts;
         std::wstring portName;
         bool hasPortName = false;
         std::wstring log;
@@ -66,7 +67,7 @@ namespace
     {
         if (code != SYNTH_OK)
         {
-            wchar_t message[1024];
+            wchar_t message[4096];
             if (Synth_GetLastError(message, static_cast<int>(std::size(message))) != SYNTH_OK)
                 message[0] = L'\0';
             PrintError(std::format(L"Error {}: {}", code, message));
@@ -84,16 +85,20 @@ namespace
             L"  stop        stop the instance started by run\n"
             L"  check       run the checks without creating a port\n"
             L"  list-ports  list the MIDI outputs seen by older apps\n"
+            L"  list-audio  list the audio outputs, for the settings file\n"
             L"  cleanup     remove the port left by a killed instance\n"
             L"  version     show the version\n"
             L"\n"
-            L"  --mode mt32|gm       default: mt32; gm is not available yet (run, check)\n"
-            L"  --rom-dir <path>     folder of the MT-32 ROMs (run, check)\n"
-            L"  --soundfont <path>   SoundFont for gm (run, check)\n"
+            L"  --mode mt32|gm       default: mt32 (run, check)\n"
+            L"  --rom-dir <path>     folder of the MT-32 ROMs, for mt32 (run, check)\n"
+            L"  --soundfont <path>   .sf2 file, or a folder with such files, for gm (run, check)\n"
             L"  --port-name <name>   name shown to the emulator (run)\n"
             L"  --parent-pid <pid>   stop when this process ends (run)\n"
             L"  --log <path>         log file\n"
-            L"  --log-level error|warning|info|debug");
+            L"  --log-level error|warning|info|debug\n"
+            L"\n"
+            L"--rom-dir and --soundfont are optional and can be repeated. The path of " PRODUCT_NAME L".ini\n"
+            L"comes first, then the folder of this program, then these paths in order.");
         return SYNTH_BAD_ARGUMENT;
     }
 
@@ -114,9 +119,9 @@ namespace
             if (name == L"--mode" && (value == L"mt32" || value == L"gm"))
                 options.mode = value == L"mt32" ? SYNTH_MODE_MT32 : SYNTH_MODE_GM;
             else if (name == L"--rom-dir")
-                options.romDir = value;
+                options.romDirs.push_back(value);
             else if (name == L"--soundfont")
-                options.soundFont = value;
+                options.soundFonts.push_back(value);
             else if (name == L"--port-name")
             {
                 options.portName = value;
@@ -184,10 +189,20 @@ namespace
         return result;
     }
 
+    // Valid as long as the options.
+    std::vector<const wchar_t*> DataPaths(const Options& options)
+    {
+        std::vector<const wchar_t*> paths;
+        for (const std::wstring& path : options.mode == SYNTH_MODE_GM ? options.soundFonts : options.romDirs)
+            paths.push_back(path.c_str());
+        return paths;
+    }
+
     int RunUntilStopped(const Options& options, HANDLE parent)
     {
-        const std::wstring& data = options.mode == SYNTH_MODE_MT32 ? options.romDir : options.soundFont;
-        int code = Synth_Start(options.mode, data.c_str(), options.hasPortName ? options.portName.c_str() : nullptr);
+        const std::vector<const wchar_t*> paths = DataPaths(options);
+        int code = Synth_Start(options.mode, paths.data(), static_cast<int>(paths.size()),
+            options.hasPortName ? options.portName.c_str() : nullptr);
         if (code != SYNTH_OK)
             return Report(code);
 
@@ -199,8 +214,8 @@ namespace
         code = Synth_GetPortInfo(name, static_cast<int>(std::size(name)), &number);
         if (code == SYNTH_OK)
         {
-            PrintLine(std::format(L"{{\"status\":\"ready\",\"mode\":\"mt32\",\"port\":\"{}\",\"number\":{}}}",
-                EscapeJson(name), number));
+            PrintLine(std::format(L"{{\"status\":\"ready\",\"mode\":\"{}\",\"port\":\"{}\",\"number\":{}}}",
+                options.mode == SYNTH_MODE_GM ? L"gm" : L"mt32", EscapeJson(name), number));
 
             HANDLE handles[3] = { g_consoleStop };
             const wchar_t* reasons[3] = { L"Stopping: Ctrl+C, or the console was closed." };
@@ -284,17 +299,17 @@ namespace
         }
     }
 
-    int CommandListPorts()
+    int CommandList(int (__cdecl* getName)(int number, wchar_t* name, int nameChars))
     {
-        wchar_t name[64];
+        wchar_t name[256];
         for (int number = 0;; ++number)
         {
-            const int code = Synth_GetOutputPort(number, name, static_cast<int>(std::size(name)));
+            const int code = getName(number, name, static_cast<int>(std::size(name)));
             if (code == SYNTH_BAD_ARGUMENT)
                 return SYNTH_OK;
             if (code != SYNTH_OK)
             {
-                PrintError(L"Windows did not give the list of MIDI outputs.");
+                PrintError(L"Windows did not give the list.");
                 return code;
             }
             PrintLine(std::format(L"{}\t{}", number, name));
@@ -319,7 +334,9 @@ namespace
         if (options.command == L"version")
             return CommandVersion();
         if (options.command == L"list-ports")
-            return CommandListPorts();
+            return CommandList(Synth_GetOutputPort);
+        if (options.command == L"list-audio")
+            return CommandList(Synth_GetAudioOutput);
         if (options.command == L"stop")
             return CommandStop();
 
@@ -332,8 +349,8 @@ namespace
         if (options.command == L"cleanup")
             return Report(Synth_Cleanup());
 
-        const std::wstring& data = options.mode == SYNTH_MODE_MT32 ? options.romDir : options.soundFont;
-        return Report(Synth_Check(options.mode, data.c_str()));
+        const std::vector<const wchar_t*> paths = DataPaths(options);
+        return Report(Synth_Check(options.mode, paths.data(), static_cast<int>(paths.size())));
     }
 }
 

@@ -8,6 +8,8 @@
 #include <audioclient.h>
 #include <avrt.h>
 #include <mmdeviceapi.h>
+#include <propidl.h>
+#include <propsys.h>
 
 #include <winrt/base.h>
 
@@ -70,6 +72,7 @@ namespace
         winrt::handle ready;
         UINT64 clockFrequency = 0;
         UINT32 bufferFrames = 0;
+        bool isDefault = true; // follows the changes of the default output
 
         // Written while it plays, logged after.
         uint64_t written = 0;
@@ -80,12 +83,55 @@ namespace
         double lastUnderrun = 0; // in seconds of music
     };
 
-    // Throws winrt::hresult_error if there is no usable output.
-    Stream OpenDefault(IMMDeviceEnumerator* devices)
-    {
-        winrt::com_ptr<IMMDevice> device;
-        winrt::check_hresult(devices->GetDefaultAudioEndpoint(eRender, eConsole, device.put()));
+    // PKEY_Device_FriendlyName, the name shown by Windows.
+    constexpr PROPERTYKEY FriendlyName{ { 0xa45c254e, 0xdf1c, 0x4efd, { 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0 } }, 14 };
 
+    // These functions throw winrt::hresult_error.
+    std::wstring DeviceName(IMMDevice* device)
+    {
+        winrt::com_ptr<IPropertyStore> properties;
+        winrt::check_hresult(device->OpenPropertyStore(STGM_READ, properties.put()));
+        PROPVARIANT value{};
+        winrt::check_hresult(properties->GetValue(FriendlyName, &value));
+        std::wstring name = value.vt == VT_LPWSTR ? value.pwszVal : L"";
+        PropVariantClear(&value);
+        return name;
+    }
+
+    winrt::com_ptr<IMMDeviceCollection> ActiveOutputs(IMMDeviceEnumerator* devices, UINT& count)
+    {
+        winrt::com_ptr<IMMDeviceCollection> outputs;
+        winrt::check_hresult(devices->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, outputs.put()));
+        winrt::check_hresult(outputs->GetCount(&count));
+        return outputs;
+    }
+
+    // The output with this name, otherwise the first one whose name starts with it. Null if there is none.
+    winrt::com_ptr<IMMDevice> FindOutput(IMMDeviceEnumerator* devices, const std::wstring& wanted)
+    {
+        UINT count = 0;
+        const auto outputs = ActiveOutputs(devices, count);
+        winrt::com_ptr<IMMDevice> partial;
+        for (UINT i = 0; i < count; ++i)
+        {
+            winrt::com_ptr<IMMDevice> device;
+            winrt::check_hresult(outputs->Item(i, device.put()));
+            const std::wstring name = DeviceName(device.get());
+            if (name.size() < wanted.size() || CompareStringOrdinal(name.c_str(), static_cast<int>(wanted.size()),
+                wanted.c_str(), static_cast<int>(wanted.size()), TRUE) != CSTR_EQUAL)
+            {
+                continue;
+            }
+            if (name.size() == wanted.size())
+                return device;
+            if (!partial)
+                partial = device;
+        }
+        return partial;
+    }
+
+    Stream OpenDevice(IMMDevice* device, uint32_t latency)
+    {
         Stream stream;
         winrt::check_hresult(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, stream.client.put_void()));
 
@@ -97,10 +143,11 @@ namespace
         format.nBlockAlign = format.nChannels * format.wBitsPerSample / 8;
         format.nAvgBytesPerSec = format.nSamplesPerSec * format.nBlockAlign;
 
-        // Duration 0: the smallest buffer that Windows considers safe.
+        // Duration 0: the smallest buffer that Windows considers safe. It never gives less than that.
+        const REFERENCE_TIME duration = latency * 10000ll; // in units of 100 ns
         winrt::check_hresult(stream.client->Initialize(AUDCLNT_SHAREMODE_SHARED,
             AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-            0, 0, &format, nullptr));
+            duration, 0, &format, nullptr));
         stream.ready = NewEvent(false);
         winrt::check_hresult(stream.client->SetEventHandle(stream.ready.get()));
         winrt::check_hresult(stream.client->GetBufferSize(&stream.bufferFrames));
@@ -111,9 +158,37 @@ namespace
         REFERENCE_TIME period = 0; // in units of 100 ns
         winrt::check_hresult(stream.client->GetDevicePeriod(&period, nullptr));
         log::Write(SYNTH_LOG_INFO, Component, SYNTH_OK, std::format(
-            L"Default output open: {} Hz stereo, buffer {:.1f} ms, period {:.1f} ms",
-            SampleRate, stream.bufferFrames * 1000.0 / SampleRate, period / 10000.0));
+            L"Output open: {}, {} Hz stereo, buffer {:.1f} ms, period {:.1f} ms",
+            DeviceName(device), SampleRate, stream.bufferFrames * 1000.0 / SampleRate, period / 10000.0));
         return stream;
+    }
+
+    // The chosen output, or the default one if it is absent or refuses to open.
+    Stream OpenOutput(IMMDeviceEnumerator* devices, const OutputOptions& options)
+    {
+        if (!options.name.empty())
+        {
+            std::wstring reason = L"it was not found";
+            try
+            {
+                if (const auto device = FindOutput(devices, options.name))
+                {
+                    Stream stream = OpenDevice(device.get(), options.latency);
+                    stream.isDefault = false;
+                    return stream;
+                }
+            }
+            catch (const winrt::hresult_error& error)
+            {
+                reason = error.message();
+            }
+            log::Write(SYNTH_LOG_WARNING, Component, SYNTH_OK, std::format(
+                L"The chosen output is not used, the default one replaces it: {} ({})", options.name, reason));
+        }
+
+        winrt::com_ptr<IMMDevice> device;
+        winrt::check_hresult(devices->GetDefaultAudioEndpoint(eRender, eConsole, device.put()));
+        return OpenDevice(device.get(), options.latency);
     }
 
     winrt::com_ptr<IMMDeviceEnumerator> CreateEnumerator()
@@ -144,6 +219,7 @@ namespace midisynth::audio
         winrt::handle started{ NewEvent(true) }; // firstResult is ready
         winrt::handle ended{ NewEvent(true) };
         Result firstResult;
+        OutputOptions options; // set before the thread starts
 
         std::atomic<uint64_t> frames = 0;
         std::atomic<uint32_t> underruns = 0;
@@ -220,7 +296,7 @@ namespace midisynth::audio
                 try
                 {
                     ResetEvent(watcher->changed.get());
-                    Stream stream = OpenDefault(devices.get());
+                    Stream stream = OpenOutput(devices.get(), options);
                     if (!first)
                     {
                         reopened.fetch_add(1, std::memory_order_relaxed);
@@ -277,17 +353,18 @@ namespace midisynth::audio
     // The real-time part.
     AudioOutput::Control::Ending AudioOutput::Control::Play(AudioSource& source, Stream& stream, HANDLE changed) noexcept
     {
-        const HANDLE events[] = { stop.get(), changed, stream.ready.get() };
+        const HANDLE events[] = { stop.get(), stream.ready.get(), changed };
+        const DWORD eventCount = stream.isDefault ? 3 : 2;
         uint64_t& written = stream.written;
 
         for (;;)
         {
             // The device calls first when the stream starts, with an empty buffer.
-            switch (WaitForMultipleObjects(3, events, FALSE, DeviceSilentMs))
+            switch (WaitForMultipleObjects(eventCount, events, FALSE, DeviceSilentMs))
             {
             case WAIT_OBJECT_0: return Ending::Stopped;
-            case WAIT_OBJECT_0 + 1: return Ending::DefaultChanged;
-            case WAIT_OBJECT_0 + 2: break;
+            case WAIT_OBJECT_0 + 1: break;
+            case WAIT_OBJECT_0 + 2: return Ending::DefaultChanged;
             default: return Ending::DeviceLost;
             }
 
@@ -346,12 +423,33 @@ namespace midisynth::audio
             source.Render(m_discarded, step);
     }
 
-    Result AudioOutput::Probe()
+    Result AudioOutput::Probe(const OutputOptions& options)
     {
         try
         {
             const ComApartment apartment;
-            OpenDefault(CreateEnumerator().get());
+            OpenOutput(CreateEnumerator().get(), options);
+            return {};
+        }
+        catch (const winrt::hresult_error& error)
+        {
+            return AudioError(error);
+        }
+    }
+
+    Result AudioOutput::GetName(int number, std::optional<std::wstring>& name)
+    {
+        try
+        {
+            const ComApartment apartment;
+            UINT count = 0;
+            const auto outputs = ActiveOutputs(CreateEnumerator().get(), count);
+            name.reset();
+            if (number < 0 || static_cast<UINT>(number) >= count)
+                return {};
+            winrt::com_ptr<IMMDevice> device;
+            winrt::check_hresult(outputs->Item(static_cast<UINT>(number), device.put()));
+            name = DeviceName(device.get());
             return {};
         }
         catch (const winrt::hresult_error& error)
@@ -367,9 +465,10 @@ namespace midisynth::audio
         Stop();
     }
 
-    Result AudioOutput::Start(std::shared_ptr<AudioSource> source)
+    Result AudioOutput::Start(std::shared_ptr<AudioSource> source, const OutputOptions& options)
     {
         const auto control = std::make_shared<Control>();
+        control->options = options;
         std::thread([control, source = std::move(source)]() mutable
         {
             control->Run(*source);

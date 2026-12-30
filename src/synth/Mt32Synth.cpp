@@ -76,10 +76,9 @@ namespace midisynth::synth
         if (Result result = LoadMunt(); !result.Ok())
             return result;
 
-        // The folder can contain anything, so keep only the files that Munt knows.
+        // Munt knows the ROMs by their SHA-1. The size only avoids reading every file. Other programs
+        // have files of the same size, so an unknown file is not an error.
         std::vector<RomFile> known;
-        size_t unknown = 0;
-        std::wstring firstUnknown;
         while (it != fs::directory_iterator())
         {
             std::error_code fileError;
@@ -94,19 +93,16 @@ namespace midisynth::synth
                 {
                     known.push_back(std::move(data));
                 }
-                else if (unknown++ == 0)
-                    firstUnknown = it->path().filename().wstring();
+                else
+                    log::Write(SYNTH_LOG_DEBUG, Component, SYNTH_OK, std::format(L"Not a known MT-32 ROM: {}", it->path().native()));
             }
             it.increment(error);
             if (error)
                 break;
         }
 
-        if (unknown > 0)
-            log::Write(SYNTH_LOG_WARNING, Component, SYNTH_OK, std::format(
-                L"{} file(s) with the size of a ROM not recognized, the first one is {}", unknown, firstUnknown));
-        if (known.empty() && unknown == 0)
-            return Fail(SYNTH_ROMS_MISSING, std::format(L"The folder contains no MT-32 ROM: {}", folder));
+        if (known.empty())
+            return Fail(SYNTH_ROMS_MISSING, std::format(L"The folder contains no known MT-32 ROM: {}", folder));
 
         Result result = Load(std::move(known), synth);
         if (result.code == SYNTH_ROMS_INVALID)

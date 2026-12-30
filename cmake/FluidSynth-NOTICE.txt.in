@@ -1,0 +1,14 @@
+@PRODUCT_NAME@ uses FluidSynth @FLUID_VERSION@ through the separate library @FLUID_DLL_NAME@.
+
+Copyright (C) 2003-2026 Peter Hanappe and others.
+
+FluidSynth is free software under the GNU Lesser General Public License, version 2.1 or later.
+The licence is in LICENSE, and the authors are listed in AUTHORS.
+
+The library is built without changes from this source, with its optional parts disabled:
+@FLUID_URL@
+
+It contains code from the headers of GCE-Math, under the Apache License 2.0, see licenses/gcem:
+@GCEM_URL@
+
+You can replace @FLUID_DLL_NAME@ with your own compatible build.

@@ -3,6 +3,7 @@
 
 #include "Api.h"
 
+#include "Expect.h"
 #include "core/Checks.h"
 #include "core/Identity.h"
 #include "core/InstanceLock.h"
@@ -24,27 +25,23 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
 
 int RunRomTests(const wchar_t* folder, const wchar_t* wavPath); // RomTests.cpp
 int RunPortTests(); // PortTests.cpp
-int RunSoundTests(const wchar_t* folder, int seconds, float volume, bool withPort); // SoundTests.cpp
+int RunSoundTests(const wchar_t* data, int seconds, float volume, bool withPort); // SoundTests.cpp
+int RunSoundFontTests(const wchar_t* file, const wchar_t* wavPath); // SoundFontTests.cpp
+void TestMessageQueue();
+void TestVolume();
+void TestSoundFont(const fs::path& parent);
+void TestDataSearch(const fs::path& parent);
+void TestSettings(const fs::path& parent); // SettingsTests.cpp
 
 namespace
 {
-    int g_failures = 0;
-
-    void Expect(bool condition, const char* text, int line)
-    {
-        if (condition)
-            return;
-        ++g_failures;
-        std::printf("FAILED line %d: %s\n", line, text);
-    }
-    #define EXPECT(condition) Expect((condition), #condition, __LINE__)
-
     std::string ReadFile(const fs::path& path)
     {
         std::ifstream file(path, std::ios::binary);
@@ -88,7 +85,7 @@ namespace
 
         write(roms / L"MT32_CONTROL é.ROM", 65536);
         write(roms / L"MT32_PCM.ROM", 524288);
-        EXPECT(load(roms.c_str()) == SYNTH_ROMS_INVALID);
+        EXPECT(load(roms.c_str()) == SYNTH_ROMS_MISSING); // right names and sizes, unknown content
         EXPECT(midisynth::synth::Mt32Synth::Load(std::vector<midisynth::synth::RomFile>{}, synth).code == SYNTH_ROMS_INVALID);
         EXPECT(!synth);
     }
@@ -170,24 +167,35 @@ namespace
         EXPECT(Synth_Log(9, L"x") == SYNTH_BAD_ARGUMENT);
         EXPECT(Synth_SetLog((folder / L"missing" / L"a.log").c_str(), SYNTH_LOG_INFO) == SYNTH_BAD_ARGUMENT);
 
-        for (const int mode : { -1, 2, static_cast<int>(SYNTH_MODE_GM) })
+        const wchar_t* const places[] = { folder.c_str(), L"", nullptr };
+        for (const int mode : { -1, 2 })
         {
-            EXPECT(Synth_Start(mode, folder.c_str(), nullptr) == SYNTH_BAD_ARGUMENT);
+            EXPECT(Synth_Start(mode, places, 1, nullptr) == SYNTH_BAD_ARGUMENT);
             EXPECT(Synth_GetLastError(text, 256) == SYNTH_OK && text[0] != L'\0');
             EXPECT(Synth_Stop() == SYNTH_OK); // clears the error
-            EXPECT(Synth_Check(mode, folder.c_str()) == SYNTH_BAD_ARGUMENT);
+            EXPECT(Synth_Check(mode, places, 1) == SYNTH_BAD_ARGUMENT);
             EXPECT(Synth_GetLastError(text, 256) == SYNTH_OK && text[0] != L'\0');
         }
         EXPECT(Synth_GetLastError(text, 2) == SYNTH_BAD_ARGUMENT && text[0] == L'\0');
 
-        EXPECT(Synth_Start(SYNTH_MODE_MT32, nullptr, nullptr) == SYNTH_BAD_ARGUMENT);
-        EXPECT(Synth_Start(SYNTH_MODE_MT32, folder.c_str(), L"") == SYNTH_BAD_ARGUMENT);
+        for (const int mode : { SYNTH_MODE_MT32, SYNTH_MODE_GM })
+        {
+            EXPECT(Synth_Start(mode, nullptr, 1, nullptr) == SYNTH_BAD_ARGUMENT);
+            EXPECT(Synth_Start(mode, places, -1, nullptr) == SYNTH_BAD_ARGUMENT);
+            EXPECT(Synth_Start(mode, places, 2, nullptr) == SYNTH_BAD_ARGUMENT);
+            EXPECT(Synth_Start(mode, places + 2, 1, nullptr) == SYNTH_BAD_ARGUMENT);
+            EXPECT(Synth_Start(mode, places, 1, L"") == SYNTH_BAD_ARGUMENT);
+            EXPECT(Synth_Check(mode, places, 3) == SYNTH_BAD_ARGUMENT);
+        }
         EXPECT(Synth_GetPortInfo(text, 256, &number) == SYNTH_BAD_ARGUMENT && number == -1);
         EXPECT(Synth_GetPortInfo(nullptr, 0, nullptr) == SYNTH_BAD_ARGUMENT);
         EXPECT(Synth_Stop() == SYNTH_OK);
         EXPECT(Synth_GetLastError(text, 256) == SYNTH_OK && text[0] == L'\0');
         EXPECT(Synth_GetOutputPort(-1, text, 256) == SYNTH_BAD_ARGUMENT);
         EXPECT(Synth_GetOutputPort(100000, text, 256) == SYNTH_BAD_ARGUMENT);
+        EXPECT(Synth_GetAudioOutput(-1, text, 256) == SYNTH_BAD_ARGUMENT);
+        EXPECT(Synth_GetAudioOutput(100000, text, 256) == SYNTH_BAD_ARGUMENT);
+        EXPECT(Synth_GetAudioOutput(0, nullptr, 0) == SYNTH_BAD_ARGUMENT);
     }
 
     class Recording final : public midisynth::midi::MessageSink
@@ -572,11 +580,19 @@ namespace
     {
         const fs::path empty = folder / L"empty";
         fs::create_directories(empty);
-        // Several calls, because each one starts and ends a Windows Runtime thread.
-        for (int i = 0; i < 3; ++i)
+        const fs::path nowhere = folder / L"nowhere";
+        const wchar_t* const places[] = { empty.c_str(), nowhere.c_str() };
+        for (const auto [mode, code] : { std::pair{ SYNTH_MODE_MT32, SYNTH_ROMS_MISSING }, std::pair{ SYNTH_MODE_GM, SYNTH_SOUNDFONT_MISSING } })
         {
-            EXPECT(Synth_Start(SYNTH_MODE_MT32, empty.c_str(), nullptr) == SYNTH_ROMS_MISSING);
-            EXPECT(Synth_Start(SYNTH_MODE_MT32, (folder / L"nowhere").c_str(), nullptr) == SYNTH_ROMS_MISSING);
+            // With data or a settings file next to the DLL, Start would create a port.
+            const bool missing = Synth_Check(mode, places, 2) == code;
+            EXPECT(missing);
+            // Several calls, because each one starts and ends a Windows Runtime thread.
+            for (int i = 0; missing && i < 3; ++i)
+            {
+                EXPECT(Synth_Start(mode, places, 2, nullptr) == code);
+                EXPECT(Synth_Start(mode, nullptr, 0, nullptr) == code);
+            }
         }
     }
 }
@@ -585,6 +601,8 @@ int wmain(int argc, wchar_t** argv)
 {
     if (argc == 4 && std::wstring_view(argv[1]) == L"--roms")
         return RunRomTests(argv[2], argv[3]);
+    if (argc == 4 && std::wstring_view(argv[1]) == L"--soundfont")
+        return RunSoundFontTests(argv[2], argv[3]);
     if (argc == 2 && std::wstring_view(argv[1]) == L"--port")
         return RunPortTests();
     if ((argc == 5 || argc == 6) && std::wstring_view(argv[1]) == L"--sound")
@@ -604,6 +622,11 @@ int wmain(int argc, wchar_t** argv)
         TestLog(folder);
         TestApi(folder);
         TestMessageParser();
+        TestMessageQueue();
+        TestVolume();
+        TestSettings(folder);
+        TestSoundFont(folder);
+        TestDataSearch(folder);
         TestTimeLimit();
     }
 
