@@ -48,6 +48,9 @@ Requirements:
 - a Windows 11 SDK (tested with 10.0.26100)
 - CMake 3.25 or newer; 4.2 or newer for Visual Studio 2026
 
+Visual Studio can install CMake, but a normal PowerShell does not find it. In that case,
+run the commands below in "Developer PowerShell for VS", from the Start menu.
+
 From the root of the repository, download the pinned packages once. The script
 checks their hashes and puts them in `build/deps`:
 
